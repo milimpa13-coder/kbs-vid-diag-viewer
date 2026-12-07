@@ -172,11 +172,23 @@
       return (endMin - startMin) / 60;
     }
 
-    // 근로기준법 상 4시간마다 30분 휴게 (근무자 요청 규칙과 동일)
-    function netHours(gross) {
-      if (gross <= 0) return 0;
-      const breakMin = Math.floor(gross / 4) * 30;
-      return Math.max(0, gross - breakMin / 60);
+    // 실근로시간 4시간당 30분 휴게 기준:
+    // 실근로 n시간일 때 필요한 휴게(분) = Math.floor(n / 4) * 30
+    // 총 체류시간 gross = n + Math.floor(n / 4) * 0.5
+    function calcWorkAndBreak(gross) {
+      if (gross <= 0) return { net: 0, breakMin: 0 };
+      let bestNet = 0;
+      let bestBreakMin = 0;
+      const maxHalfHours = Math.ceil(gross * 2);
+      for (let halfHours = 1; halfHours <= maxHalfHours; halfHours++) {
+        const netCandidate = halfHours * 0.5;
+        const breakMinCandidate = Math.floor(netCandidate / 4) * 30;
+        if (netCandidate + breakMinCandidate / 60 <= gross + 1e-9) {
+          bestNet = netCandidate;
+          bestBreakMin = breakMinCandidate;
+        }
+      }
+      return { net: bestNet, breakMin: bestBreakMin };
     }
 
     function dayComputed(day) {
@@ -188,11 +200,13 @@
         return { hours: halfHours, short: halfHours.toFixed(1), breakNote: '' };
       }
       const gross = grossHours(day.start, day.end);
-      const net = netHours(gross);
-      const breakMin = gross > 0 ? Math.floor(gross / 4) * 30 : 0;
+      if (gross <= 0) {
+        return { hours: 0, short: '-', breakNote: '' };
+      }
+      const { net, breakMin } = calcWorkAndBreak(gross);
       return {
         hours: net,
-        short: gross > 0 ? net.toFixed(1) : '-',
+        short: net.toFixed(1),
         breakNote: breakMin > 0 ? '휴게 ' + breakMin + '분' : ''
       };
     }
@@ -206,8 +220,6 @@
 
     let dayHoursEls = new Array(7); // 요일별 "시간" 셀 참조 (가벼운 갱신용)
 
-    // 표 전체를 다시 그림 (입력 버튼까지 새로 만들어짐) — 상태 전환, 초기화처럼 구조가
-    // 바뀔 때만 호출. 드래그/탭 도중 이걸 부르면 포커스/드래그가 끊기므로 쓰지 않음.
     function renderAll() {
       daysEl.innerHTML = '';
       let total = 0;
@@ -219,8 +231,6 @@
       updateSummary(total);
     }
 
-    // 시간 버튼을 드래그/탭할 때 쓰는 가벼운 갱신 — DOM을 새로 안 만들고 계산 결과와
-    // 상단 합계만 갱신해서 드래그가 안 끊김.
     function updateComputedDisplay() {
       let total = 0;
       for (let i = 0; i < 7; i++) {
@@ -251,9 +261,6 @@
       }
     }
 
-    // 드래그(위/아래)로 값을 올리고 내릴 수 있게 하는 헬퍼. 모바일에서 탭하면 키보드가
-    // 뜨는 걸 아예 없애려고 <input> 대신 <button>에 붙여서 쓰며, 살짝 움직이면(문턱값
-    // 이하) 그냥 탭으로 보고 onTap 실행, 그 이상 드래그하면 드래그한 만큼 값을 조절함.
     const DRAG_START_THRESHOLD = 10;
     const DRAG_PX_PER_STEP = 12;
     function attachDragAdjust(el, min, max, step, getValue, setValue, onTap) {
@@ -268,7 +275,7 @@
       });
       el.addEventListener('pointermove', (e) => {
         if (!dragging) return;
-        const deltaY = startY - e.clientY; // 위로 드래그하면 양수 -> 값 증가
+        const deltaY = startY - e.clientY;
         if (!moved) {
           if (Math.abs(deltaY) < DRAG_START_THRESHOLD) return;
           moved = true;
@@ -285,7 +292,6 @@
       });
       el.addEventListener('pointercancel', () => { dragging = false; });
 
-      // PC: 마우스 휠로도 값 조절 (휠 위로 굴리면 증가, 아래로 굴리면 감소)
       el.addEventListener('wheel', (e) => {
         e.preventDefault();
         const dir = e.deltaY < 0 ? 1 : -1;
@@ -294,15 +300,12 @@
       }, { passive: false });
     }
 
-    // "HH:MM" 문자열을 시/분 버튼 두 개로 다루는 필드 — 텍스트 키보드 입력 없이,
-    // 위/아래로 드래그(또는 살짝 탭)해서만 값을 바꿈. 자정 넘어가는 근무는 종료 시를
-    // 24/25/26...으로 계속 올리면 됨. 분은 0/30만 쓰므로 탭/드래그하면 00↔30 토글.
     function makeHMField(value, onChange) {
       const [vh, vm] = (value || '').split(':');
       const wrap = document.createElement('div');
       wrap.className = 'hm';
 
-      let hourVal = (vh !== undefined && vh !== '') ? Number(vh) : null; // null = 미입력
+      let hourVal = (vh !== undefined && vh !== '') ? Number(vh) : null;
       const hourBtn = document.createElement('button');
       hourBtn.type = 'button';
       hourBtn.className = 'hourVal';
